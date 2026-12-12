@@ -74,6 +74,7 @@ jobs:
 
           apt-get update
           apt-get install -y --no-install-recommends \
+            -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
             linux-image-686 initramfs-tools \
             firmware-iwlwifi firmware-realtek firmware-atheros \
             xserver-xorg-core xserver-xorg-input-libinput \
@@ -86,6 +87,9 @@ jobs:
             adwaita-icon-theme fonts-dejavu-core xdg-utils \
             zram-tools firefox-esr sudo locales tzdata nano ca-certificates \
             neofetch chafa
+
+          # Fundo da tela de login (depois de instalar o greeter)
+          printf '[greeter]\nbackground=/usr/share/1155-do-et-os/wallpaper.jpg\n' > /etc/lightdm/lightdm-gtk-greeter.conf
 
           # Idioma, fuso e teclado (Brasil)
           sed -i 's/^# *pt_BR.UTF-8 UTF-8/pt_BR.UTF-8 UTF-8/' /etc/locale.gen
@@ -151,8 +155,6 @@ jobs:
           Exec=/usr/local/bin/1155-wallpaper.sh
           OnlyShowIn=XFCE;
           WP
-          printf '[greeter]\nbackground=/usr/share/1155-do-et-os/wallpaper.jpg\n' \
-            | sudo tee /mnt/target/etc/lightdm/lightdm-gtk-greeter.conf >/dev/null
 
           for d in dev dev/pts proc sys; do sudo mount --bind "/$d" "/mnt/target/$d"; done
           sudo chroot /mnt/target /bin/bash /tmp/setup.sh
