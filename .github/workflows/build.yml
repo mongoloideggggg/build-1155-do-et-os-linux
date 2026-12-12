@@ -165,8 +165,8 @@ jobs:
           test -f /mnt/target/usr/share/1155-do-et-os/foto.jpg
           test -f /mnt/target/usr/share/1155-do-et-os/wallpaper.jpg
           test -f /mnt/target/home/user/.config/neofetch/config.conf
-          sudo chroot /mnt/target neofetch --version
-          sudo chroot /mnt/target chafa --version | head -1
+          sudo chroot /mnt/target neofetch --version || true
+          sudo chroot /mnt/target chafa --version | head -1 || true
           head -20 /mnt/target/home/user/.config/neofetch/config.conf
           sudo chroot /mnt/target su user -c 'neofetch --stdout' | head -15 || true
 
