@@ -1,0 +1,168 @@
+# Salve como .github/workflows/build.yml no seu repositório.
+# Gera: linux-leve-xfce-amd64.img.xz -> imagem de PC (MBR, boota em BIOS; UEFI tambem) para pendrive de 4 GB
+# (as versoes armv7 e arm64 serao adicionadas depois)
+name: build-linux-leve
+
+on:
+  workflow_dispatch:
+
+env:
+  SUITE: bookworm
+  MIRROR: http://deb.debian.org/debian
+
+jobs:
+  # ---------------------------------------------------------------
+  # PC x86_64: imagem de disco completa (instalada no pendrive)
+  # ---------------------------------------------------------------
+  amd64-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap debian-archive-keyring parted \
+            dosfstools e2fsprogs grub-common grub-pc-bin grub-efi-amd64-bin xz-utils
+
+      - name: Criar imagem e particoes
+        run: |
+          set -euxo pipefail
+          # 3500M cabe em qualquer pendrive "4 GB" (que tem ~3,7 GB reais)
+          truncate -s 3500M linux-leve-xfce-amd64.img
+          LOOP=$(sudo losetup --find --show --partscan linux-leve-xfce-amd64.img)
+          echo "LOOP=$LOOP" >> "$GITHUB_ENV"
+          sudo parted -s "$LOOP" mklabel msdos
+          sudo parted -s "$LOOP" mkpart primary fat32 1MiB 129MiB
+          sudo parted -s "$LOOP" set 1 esp on
+          sudo parted -s "$LOOP" mkpart primary ext4 129MiB 100%
+          sudo parted -s "$LOOP" set 2 boot on
+          sudo partprobe "$LOOP"
+          sudo udevadm settle
+          sudo mkfs.vfat -F32 -n EFI "${LOOP}p1"
+          sudo mkfs.ext4 -F -L linux-leve "${LOOP}p2"
+          echo "ROOT_UUID=$(sudo blkid -s UUID -o value ${LOOP}p2)" >> "$GITHUB_ENV"
+          echo "EFI_UUID=$(sudo blkid -s UUID -o value ${LOOP}p1)" >> "$GITHUB_ENV"
+          sudo mkdir -p /mnt/target
+          sudo mount "${LOOP}p2" /mnt/target
+          sudo mkdir -p /mnt/target/boot/efi
+          sudo mount "${LOOP}p1" /mnt/target/boot/efi
+
+      - name: Debootstrap (sistema base)
+        run: |
+          sudo debootstrap --arch=amd64 --variant=minbase "$SUITE" /mnt/target "$MIRROR"
+
+      - name: Configurar sistema (chroot)
+        run: |
+          set -euxo pipefail
+          # fstab com UUIDs; /tmp em RAM e noatime para poupar o pendrive
+          sudo tee /mnt/target/etc/fstab >/dev/null <<EOF
+          UUID=$ROOT_UUID / ext4 noatime,errors=remount-ro 0 1
+          UUID=$EFI_UUID /boot/efi vfat umask=0077,noatime 0 2
+          tmpfs /tmp tmpfs defaults,noatime,mode=1777 0 0
+          EOF
+
+          sudo tee /mnt/target/tmp/setup.sh >/dev/null <<'CHROOT'
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+          printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
+          chmod +x /usr/sbin/policy-rc.d
+
+          printf '%s\n' \
+            'deb http://deb.debian.org/debian bookworm main non-free-firmware' \
+            'deb http://deb.debian.org/debian bookworm-updates main non-free-firmware' \
+            'deb http://security.debian.org/debian-security bookworm-security main non-free-firmware' \
+            > /etc/apt/sources.list
+          echo linux-leve > /etc/hostname
+          printf '127.0.0.1 localhost\n127.0.1.1 linux-leve\n' > /etc/hosts
+          mkdir -p /etc/initramfs-tools/conf.d
+          echo RESUME=none > /etc/initramfs-tools/conf.d/resume
+
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            linux-image-amd64 initramfs-tools \
+            firmware-iwlwifi firmware-realtek firmware-atheros \
+            xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-fbdev \
+            xfce4 xfce4-terminal xfce4-pulseaudio-plugin mousepad \
+            lightdm lightdm-gtk-greeter dbus-x11 policykit-1 \
+            network-manager network-manager-gnome \
+            pulseaudio alsa-utils udisks2 gvfs ntfs-3g exfatprogs \
+            adwaita-icon-theme fonts-dejavu-core xdg-utils \
+            zram-tools firefox-esr sudo locales tzdata nano ca-certificates
+
+          # Idioma, fuso e teclado (Brasil)
+          sed -i 's/^# *pt_BR.UTF-8 UTF-8/pt_BR.UTF-8 UTF-8/' /etc/locale.gen
+          locale-gen
+          update-locale LANG=pt_BR.UTF-8
+          ln -sf /usr/share/zoneinfo/America/Sao_Paulo /etc/localtime
+          echo America/Sao_Paulo > /etc/timezone
+          printf 'XKBMODEL="pc105"\nXKBLAYOUT="br"\n' > /etc/default/keyboard
+
+          # Usuario e login automatico (TROQUE as senhas depois)
+          useradd -m -s /bin/bash -G sudo,audio,video,netdev,plugdev user
+          echo 'user:user' | chpasswd
+          echo 'root:root' | chpasswd
+          mkdir -p /etc/lightdm/lightdm.conf.d
+          printf '[Seat:*]\nautologin-user=user\nautologin-user-timeout=0\n' \
+            > /etc/lightdm/lightdm.conf.d/50-autologin.conf
+          systemctl set-default graphical.target
+
+          # RAM: zram + journal volatil (menos escrita no pendrive)
+          printf 'ALGO=zstd\nPERCENT=60\nPRIORITY=100\n' > /etc/default/zramswap
+          echo 'vm.swappiness=100' > /etc/sysctl.d/99-zram.conf
+          mkdir -p /etc/systemd/journald.conf.d
+          printf '[Journal]\nStorage=volatile\n' > /etc/systemd/journald.conf.d/volatile.conf
+
+          # Limpeza
+          apt-get clean
+          rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d /tmp/setup.sh
+          : > /etc/machine-id
+          CHROOT
+
+          for d in dev dev/pts proc sys; do sudo mount --bind "/$d" "/mnt/target/$d"; done
+          sudo chroot /mnt/target /bin/bash /tmp/setup.sh
+
+      - name: Instalar GRUB (BIOS + UEFI) e grub.cfg
+        run: |
+          set -euxo pipefail
+          sudo grub-install --target=i386-pc --boot-directory=/mnt/target/boot \
+            --modules="part_msdos ext2" "$LOOP"
+          sudo grub-install --target=x86_64-efi --efi-directory=/mnt/target/boot/efi \
+            --boot-directory=/mnt/target/boot --removable --no-nvram
+          sudo mkdir -p /mnt/target/boot/grub
+          sudo tee /mnt/target/boot/grub/grub.cfg >/dev/null <<EOF
+          set timeout=3
+          set default=0
+          menuentry "Linux leve (XFCE)" {
+              search --no-floppy --fs-uuid --set=root $ROOT_UUID
+              linux /vmlinuz root=UUID=$ROOT_UUID ro quiet loglevel=3
+              initrd /initrd.img
+          }
+          menuentry "Linux leve (video seguro / nomodeset)" {
+              search --no-floppy --fs-uuid --set=root $ROOT_UUID
+              linux /vmlinuz root=UUID=$ROOT_UUID ro nomodeset
+              initrd /initrd.img
+          }
+          EOF
+
+      - name: Finalizar e compactar
+        run: |
+          set -euxo pipefail
+          sync
+          sudo umount -R /mnt/target
+          sudo losetup -d "$LOOP"
+          xz -T0 -6 linux-leve-xfce-amd64.img
+          sha256sum linux-leve-xfce-amd64.img.xz > linux-leve-xfce-amd64.img.xz.sha256
+
+      - name: Limpeza em caso de falha
+        if: failure()
+        run: |
+          sudo umount -R /mnt/target || true
+          sudo losetup -D || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-leve-xfce-amd64
+          path: |
+            linux-leve-xfce-amd64.img.xz
+            linux-leve-xfce-amd64.img.xz.sha256
+          compression-level: 0
