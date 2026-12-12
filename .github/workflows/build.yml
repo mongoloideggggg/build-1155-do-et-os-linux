@@ -1,0 +1,213 @@
+# Salve como .github/workflows/build.yml no seu repositório.
+# Gera: 1155-do-et-os-i386.img.xz -> imagem de PC 32 bits (i386, MBR/BIOS) para pendrive de 4 GB
+# Serve para Pentium 4 e qualquer x86 (32 ou 64 bits). Versoes armv7 e arm64 serao adicionadas depois.
+name: build-1155-do-et-os
+
+on:
+  workflow_dispatch:
+
+env:
+  SUITE: bookworm
+  MIRROR: http://deb.debian.org/debian
+
+jobs:
+  # ---------------------------------------------------------------
+  # PC i386 (32 bits, BIOS/MBR): imagem de disco completa (instalada no pendrive)
+  # ---------------------------------------------------------------
+  i386-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap debian-archive-keyring parted \
+            e2fsprogs grub-common grub-pc-bin xz-utils
+
+      - name: Criar imagem e particoes
+        run: |
+          set -euxo pipefail
+          # 3500M cabe em qualquer pendrive "4 GB" (que tem ~3,7 GB reais)
+          truncate -s 3500M 1155-do-et-os-i386.img
+          LOOP=$(sudo losetup --find --show --partscan 1155-do-et-os-i386.img)
+          echo "LOOP=$LOOP" >> "$GITHUB_ENV"
+          sudo parted -s "$LOOP" mklabel msdos
+          sudo parted -s "$LOOP" mkpart primary ext4 1MiB 100%
+          sudo parted -s "$LOOP" set 1 boot on
+          sudo partprobe "$LOOP"
+          sudo udevadm settle
+          sudo mkfs.ext4 -F -L 1155-do-et-os "${LOOP}p1"
+          echo "ROOT_UUID=$(sudo blkid -s UUID -o value ${LOOP}p1)" >> "$GITHUB_ENV"
+          sudo mkdir -p /mnt/target
+          sudo mount "${LOOP}p1" /mnt/target
+
+      - name: Debootstrap (sistema base)
+        run: |
+          sudo debootstrap --arch=i386 --variant=minbase "$SUITE" /mnt/target "$MIRROR"
+
+      - name: Configurar sistema (chroot)
+        run: |
+          set -euxo pipefail
+          # fstab com UUIDs; /tmp em RAM e noatime para poupar o pendrive
+          sudo tee /mnt/target/etc/fstab >/dev/null <<EOF
+          UUID=$ROOT_UUID / ext4 noatime,errors=remount-ro 0 1
+          tmpfs /tmp tmpfs defaults,noatime,mode=1777 0 0
+          EOF
+
+          sudo tee /mnt/target/tmp/setup.sh >/dev/null <<'CHROOT'
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+          printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
+          chmod +x /usr/sbin/policy-rc.d
+
+          printf '%s\n' \
+            'deb http://deb.debian.org/debian bookworm main non-free-firmware' \
+            'deb http://deb.debian.org/debian bookworm-updates main non-free-firmware' \
+            'deb http://security.debian.org/debian-security bookworm-security main non-free-firmware' \
+            > /etc/apt/sources.list
+          echo 1155-do-et-os > /etc/hostname
+          printf '127.0.0.1 localhost\n127.0.1.1 1155-do-et-os\n' > /etc/hosts
+          mkdir -p /etc/initramfs-tools/conf.d
+          echo RESUME=none > /etc/initramfs-tools/conf.d/resume
+
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            linux-image-686 initramfs-tools \
+            firmware-iwlwifi firmware-realtek firmware-atheros \
+            xserver-xorg-core xserver-xorg-input-libinput \
+            xserver-xorg-video-intel xserver-xorg-video-radeon xserver-xorg-video-nouveau \
+            xserver-xorg-video-vesa xserver-xorg-video-fbdev \
+            xfce4 xfce4-terminal xfce4-pulseaudio-plugin mousepad \
+            lightdm lightdm-gtk-greeter dbus-x11 policykit-1 \
+            network-manager network-manager-gnome \
+            pulseaudio alsa-utils udisks2 gvfs ntfs-3g exfatprogs \
+            adwaita-icon-theme fonts-dejavu-core xdg-utils \
+            zram-tools firefox-esr sudo locales tzdata nano ca-certificates \
+            neofetch chafa
+
+          # Idioma, fuso e teclado (Brasil)
+          sed -i 's/^# *pt_BR.UTF-8 UTF-8/pt_BR.UTF-8 UTF-8/' /etc/locale.gen
+          locale-gen
+          update-locale LANG=pt_BR.UTF-8
+          ln -sf /usr/share/zoneinfo/America/Sao_Paulo /etc/localtime
+          echo America/Sao_Paulo > /etc/timezone
+          printf 'XKBMODEL="pc105"\nXKBLAYOUT="br"\n' > /etc/default/keyboard
+
+          # Usuario e login automatico (TROQUE as senhas depois)
+          useradd -m -s /bin/bash -G sudo,audio,video,netdev,plugdev user
+          echo 'user:user' | chpasswd
+          echo 'root:root' | chpasswd
+          mkdir -p /etc/lightdm/lightdm.conf.d
+          printf '[Seat:*]\nautologin-user=user\nautologin-user-timeout=0\n' \
+            > /etc/lightdm/lightdm.conf.d/50-autologin.conf
+          systemctl set-default graphical.target
+
+          # RAM: zram + journal volatil (menos escrita no pendrive)
+          printf 'ALGO=zstd\nPERCENT=60\nPRIORITY=100\n' > /etc/default/zramswap
+          echo 'vm.swappiness=100' > /etc/sysctl.d/99-zram.conf
+          mkdir -p /etc/systemd/journald.conf.d
+          printf '[Journal]\nStorage=volatile\n' > /etc/systemd/journald.conf.d/volatile.conf
+
+          # Limpeza
+          apt-get clean
+          rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d /tmp/setup.sh
+          : > /etc/machine-id
+          CHROOT
+
+          # Identidade do 1155 do ET OS: foto do neofetch (assets/ do repositorio)
+          sudo mkdir -p /mnt/target/usr/share/1155-do-et-os /mnt/target/etc/skel/.config/neofetch
+          sudo cp assets/foto.jpg /mnt/target/usr/share/1155-do-et-os/foto.jpg
+          sudo cp assets/neofetch.conf /mnt/target/etc/skel/.config/neofetch/config.conf
+
+          # Wallpaper do desktop (XFCE) e da tela de login
+          sudo cp assets/wallpaper.jpg /mnt/target/usr/share/1155-do-et-os/wallpaper.jpg
+          sudo mkdir -p /mnt/target/usr/local/bin /mnt/target/etc/xdg/autostart /mnt/target/etc/lightdm
+          sudo tee /mnt/target/usr/local/bin/1155-wallpaper.sh >/dev/null <<'WP'
+          #!/bin/sh
+          # Aplica o wallpaper do 1155 do ET OS no primeiro login de cada usuario
+          M="$HOME/.config/1155-wallpaper-done"
+          [ -f "$M" ] && exit 0
+          IMG=/usr/share/1155-do-et-os/wallpaper.jpg
+          for i in $(seq 1 30); do
+            PROPS=$(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep '/last-image$')
+            [ -n "$PROPS" ] && break
+            sleep 2
+          done
+          [ -z "$PROPS" ] && exit 0
+          for p in $PROPS; do xfconf-query -c xfce4-desktop -p "$p" -s "$IMG"; done
+          for p in $(xfconf-query -c xfce4-desktop -l | grep '/image-style$'); do
+            xfconf-query -c xfce4-desktop -p "$p" -s 4
+          done
+          mkdir -p "$HOME/.config"
+          touch "$M"
+          WP
+          sudo chmod +x /mnt/target/usr/local/bin/1155-wallpaper.sh
+          sudo tee /mnt/target/etc/xdg/autostart/1155-wallpaper.desktop >/dev/null <<'WP'
+          [Desktop Entry]
+          Type=Application
+          Name=Wallpaper 1155 do ET OS
+          Exec=/usr/local/bin/1155-wallpaper.sh
+          OnlyShowIn=XFCE;
+          WP
+          printf '[greeter]\nbackground=/usr/share/1155-do-et-os/wallpaper.jpg\n' \
+            | sudo tee /mnt/target/etc/lightdm/lightdm-gtk-greeter.conf >/dev/null
+
+          for d in dev dev/pts proc sys; do sudo mount --bind "/$d" "/mnt/target/$d"; done
+          sudo chroot /mnt/target /bin/bash /tmp/setup.sh
+
+      - name: Verificar identidade do 1155 do ET OS (aparece no log)
+        run: |
+          set -eux
+          test -f /mnt/target/usr/share/1155-do-et-os/foto.jpg
+          test -f /mnt/target/usr/share/1155-do-et-os/wallpaper.jpg
+          test -f /mnt/target/home/user/.config/neofetch/config.conf
+          sudo chroot /mnt/target neofetch --version
+          sudo chroot /mnt/target chafa --version | head -1
+          head -20 /mnt/target/home/user/.config/neofetch/config.conf
+          sudo chroot /mnt/target su user -c 'neofetch --stdout' | head -15 || true
+
+      - name: Instalar GRUB (BIOS/MBR) e grub.cfg
+        run: |
+          set -euxo pipefail
+          sudo grub-install --target=i386-pc --boot-directory=/mnt/target/boot \
+            --modules="part_msdos ext2" "$LOOP"
+          sudo mkdir -p /mnt/target/boot/grub
+          sudo tee /mnt/target/boot/grub/grub.cfg >/dev/null <<EOF
+          set timeout=3
+          set default=0
+          menuentry "1155 do ET OS" {
+              search --no-floppy --fs-uuid --set=root $ROOT_UUID
+              linux /vmlinuz root=UUID=$ROOT_UUID ro quiet loglevel=3
+              initrd /initrd.img
+          }
+          menuentry "1155 do ET OS (video seguro / nomodeset)" {
+              search --no-floppy --fs-uuid --set=root $ROOT_UUID
+              linux /vmlinuz root=UUID=$ROOT_UUID ro nomodeset
+              initrd /initrd.img
+          }
+          EOF
+
+      - name: Finalizar e compactar
+        run: |
+          set -euxo pipefail
+          sync
+          sudo umount -R /mnt/target
+          sudo losetup -d "$LOOP"
+          xz -T0 -6 1155-do-et-os-i386.img
+          sha256sum 1155-do-et-os-i386.img.xz > 1155-do-et-os-i386.img.xz.sha256
+
+      - name: Limpeza em caso de falha
+        if: failure()
+        run: |
+          sudo umount -R /mnt/target || true
+          sudo losetup -D || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 1155-do-et-os-i386
+          path: |
+            1155-do-et-os-i386.img.xz
+            1155-do-et-os-i386.img.xz.sha256
+          compression-level: 0
