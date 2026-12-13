@@ -22,18 +22,15 @@ O 1155 do ET OS é um Debian 12 (bookworm) de **32 bits (i386)** com desktop XFC
 - Wallpaper do 1155 do ET no desktop
 - Navegador: Firefox ESR
 
-## Como gerar a imagem
+## Como baixar
 
-1. Faça um fork ou clone deste repositório.
-2. Confira que existem estes arquivos:
-   ```
-   .github/workflows/main.yml
-   assets/foto.jpg
-   assets/neofetch.conf
-   assets/wallpaper.jpg
-   ```
-3. Abra a aba **Actions**, escolha **build-1155-do-et-os** e clique em **Run workflow**.
-4. Ao terminar, baixe o artefato `1155-do-et-os-i386`. Ele vem dentro de um `.zip` com o arquivo `1155-do-et-os-i386.img.xz` e o `.sha256`.
+Não precisa compilar nada. A imagem pronta fica na aba **Releases** deste repositório (coluna da direita na página principal):
+
+1. Abra a aba **Releases** e escolha a versão mais recente.
+2. Baixe o arquivo `1155-do-et-os-i386.img.xz`.
+3. Se quiser, baixe também o `.sha256` para conferir se o download veio inteiro.
+
+> As versões são pré-lançamentos de teste. Se algo não funcionar no seu PC, conta lá nos comentários ou nas issues.
 
 ## Como gravar no pendrive
 
@@ -46,6 +43,21 @@ A imagem tem 3,5 GB descompactada e **grava o pendrive inteiro** (todos os dados
 Depois, na BIOS do PC, coloque o pendrive para iniciar primeiro (modo USB-HDD).
 
 > A imagem é um sistema instalado no pendrive, não uma ISO live. Ela **não funciona no Ventoy** diretamente.
+
+## Compilar você mesmo (opcional)
+
+Só precisa disso se quiser modificar o sistema. As imagens são geradas automaticamente pelo GitHub Actions:
+
+1. Faça um fork ou clone deste repositório.
+2. Confira que existem estes arquivos:
+   ```
+   .github/workflows/main.yml
+   assets/foto.jpg
+   assets/neofetch.conf
+   assets/wallpaper.jpg
+   ```
+3. Abra a aba **Actions**, escolha **build-1155-do-et-os** e clique em **Run workflow**.
+4. Ao terminar, a imagem é publicada na aba **Releases** do seu repositório (e uma cópia fica como artefato da execução).
 
 ## Usuários e senhas padrão
 
