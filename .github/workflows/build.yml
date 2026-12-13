@@ -127,6 +127,32 @@ jobs:
           sudo mkdir -p /mnt/target/usr/share/1155-do-et-os /mnt/target/etc/skel/.config/neofetch
           sudo cp assets/foto.jpg /mnt/target/usr/share/1155-do-et-os/foto.jpg
           sudo cp assets/neofetch.conf /mnt/target/etc/skel/.config/neofetch/config.conf
+          sudo cp assets/neofetch.conf /mnt/target/usr/share/1155-do-et-os/neofetch.conf
+          # Comando 'neofetch' do 1155 do ET OS: foto ao lado das informacoes (usa o neofetch real por baixo)
+          sudo tee /mnt/target/usr/local/bin/neofetch >/dev/null <<'NF'
+          #!/bin/bash
+          # neofetch do 1155 do ET OS: foto (chafa) ao lado das informacoes
+          IMG=/usr/share/1155-do-et-os/foto.jpg
+          CONF=/usr/share/1155-do-et-os/neofetch.conf
+          REAL=/usr/bin/neofetch
+          if [ $# -ne 0 ] || [ ! -t 1 ] || ! command -v chafa >/dev/null 2>&1 || [ ! -f "$IMG" ]; then
+            exec "$REAL" --config "$CONF" "$@"
+          fi
+          W=34
+          L=$(mktemp); R=$(mktemp)
+          trap 'rm -f "$L" "$R"' EXIT
+          chafa --size="${W}x20" --format=symbols --colors=256 "$IMG" 2>/dev/null | sed 's/$/   /' > "$L"
+          if [ ! -s "$L" ]; then
+            exec "$REAL" --config "$CONF"
+          fi
+          "$REAL" --config "$CONF" --off > "$R" 2>/dev/null
+          ln=$(wc -l < "$L"); rn=$(wc -l < "$R")
+          pad=$(printf '%*s' $((W+3)) '')
+          while [ "$ln" -lt "$rn" ]; do echo "$pad" >> "$L"; ln=$((ln+1)); done
+          while [ "$rn" -lt "$ln" ]; do echo >> "$R"; rn=$((rn+1)); done
+          paste -d '\0' "$L" "$R"
+          NF
+          sudo chmod +x /mnt/target/usr/local/bin/neofetch
 
           # Wallpaper do desktop (XFCE) e da tela de login
           sudo cp assets/wallpaper.jpg /mnt/target/usr/share/1155-do-et-os/wallpaper.jpg
