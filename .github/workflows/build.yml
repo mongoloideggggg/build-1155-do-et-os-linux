@@ -86,7 +86,7 @@ jobs:
             pulseaudio alsa-utils udisks2 gvfs ntfs-3g exfatprogs \
             adwaita-icon-theme fonts-dejavu-core xdg-utils \
             zram-tools firefox-esr sudo locales tzdata nano ca-certificates \
-            neofetch chafa
+            neofetch chafa file
 
           # Fundo da tela de login (depois de instalar o greeter)
           printf '[greeter]\nbackground=/usr/share/1155-do-et-os/wallpaper.jpg\n' > /etc/lightdm/lightdm-gtk-greeter.conf
