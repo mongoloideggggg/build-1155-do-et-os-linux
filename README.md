@@ -19,6 +19,7 @@ O 1155 do ET OS é um Debian 12 (bookworm) de **32 bits (i386)** com desktop XFC
 - Economia de RAM e de pendrive: zram, `/tmp` em RAM, `noatime` e journal volátil
 - Português do Brasil, teclado `br`, fuso de São Paulo
 - Wi-Fi: firmware Intel, Realtek e Atheros incluídos
+- **Instalador para HD ou SSD** na versão live (modo texto, leve)
 - `neofetch` personalizado com a foto e o nome do sistema
 - Wallpaper do 1155 do ET
 - Navegador: Firefox ESR
@@ -61,6 +62,21 @@ Não precisa compilar nada. As imagens prontas ficam na aba **Releases** deste r
 - **balenaEtcher ou Rufus:** grave a `.iso` no pendrive (modo imagem ISO).
 
 Depois, na BIOS do PC, coloque o pendrive para iniciar primeiro (modo USB-HDD).
+
+## Instalar no HD ou SSD
+
+A versão live (`.iso`) traz um instalador. Ele instala o sistema em um **disco inteiro**:
+
+1. Inicie o PC pela ISO (pelo Ventoy ou por um pendrive gravado com ela).
+2. Na área de trabalho, abra o ícone **"Instalar 1155 do ET OS"**.
+3. Escolha o disco, confirme digitando `APAGAR`, informe o nome do computador e a senha.
+4. Espere a cópia terminar, remova o pendrive/ISO e reinicie.
+
+**Importante**
+- **Todo o conteúdo do disco escolhido é apagado** (inclusive Windows ou outro Linux). Não há instalação ao lado de outro sistema (dual boot).
+- O disco precisa ter **4 GB ou mais** e **no máximo 2 TB**. O boot é BIOS/MBR.
+- A senha escolhida vale para o usuário `user` e para o `root`.
+- O instalador é uma versão de teste: faça backup antes de usar num PC com dados importantes.
 
 ## Usuários e senhas padrão
 
@@ -109,6 +125,7 @@ assets/grub.png              # fundo do menu GRUB, 1024x768
 ## Planos futuros
 
 - Versão com **LXQt**
+- Instalação lado a lado com outros sistemas (dual boot)
 - Versões **armv7** e **arm64**
 - Mais personalização visual (tema do XFCE, tela de login)
 
