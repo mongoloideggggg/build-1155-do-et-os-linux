@@ -27,7 +27,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y debootstrap debian-archive-keyring parted \
-            e2fsprogs grub-common grub-pc-bin xz-utils
+            e2fsprogs grub-common grub-pc-bin xz-utils \
+            rsync squashfs-tools xorriso mtools
 
       - name: Criar imagem e particoes
         run: |
@@ -89,10 +90,13 @@ jobs:
             pulseaudio alsa-utils udisks2 gvfs ntfs-3g exfatprogs \
             adwaita-icon-theme fonts-dejavu-core xdg-utils \
             zram-tools firefox-esr sudo locales tzdata nano ca-certificates \
-            neofetch chafa file
+            neofetch chafa file plymouth
 
           # Fundo da tela de login (depois de instalar o greeter)
           printf '[greeter]\nbackground=/usr/share/1155-do-et-os/wallpaper.jpg\n' > /etc/lightdm/lightdm-gtk-greeter.conf
+
+          # Tela de boot personalizada (nao derruba o build se falhar)
+          plymouth-set-default-theme -R 1155 || true
 
           # Idioma, fuso e teclado (Brasil)
           sed -i 's/^# *pt_BR.UTF-8 UTF-8/pt_BR.UTF-8 UTF-8/' /etc/locale.gen
@@ -154,6 +158,31 @@ jobs:
           NF
           sudo chmod +x /mnt/target/usr/local/bin/neofetch
 
+          # Tela de boot (Plymouth): tema 1155 com a arte do canal
+          sudo mkdir -p /mnt/target/usr/share/plymouth/themes/1155
+          sudo cp assets/boot.png /mnt/target/usr/share/plymouth/themes/1155/boot.png
+          sudo tee /mnt/target/usr/share/plymouth/themes/1155/1155.plymouth >/dev/null <<'PL1'
+          [Plymouth Theme]
+          Name=1155 do ET OS
+          Description=Tela de boot do 1155 do ET OS
+          ModuleName=script
+
+          [script]
+          ImageDir=/usr/share/plymouth/themes/1155
+          ScriptFile=/usr/share/plymouth/themes/1155/1155.script
+          PL1
+          sudo tee /mnt/target/usr/share/plymouth/themes/1155/1155.script >/dev/null <<'PL2'
+          bg = Image("boot.png");
+          sw = Window.GetWidth();
+          sh = Window.GetHeight();
+          sx = sw / bg.GetWidth();
+          sy = sh / bg.GetHeight();
+          if (sx > sy) scale = sx; else scale = sy;
+          img = bg.Scale(bg.GetWidth() * scale, bg.GetHeight() * scale);
+          bg_sprite = Sprite(img);
+          bg_sprite.SetPosition((sw - img.GetWidth()) / 2, (sh - img.GetHeight()) / 2, -10);
+          PL2
+
           # Wallpaper do desktop (XFCE) e da tela de login
           sudo cp assets/wallpaper.jpg /mnt/target/usr/share/1155-do-et-os/wallpaper.jpg
           sudo mkdir -p /mnt/target/usr/local/bin /mnt/target/etc/xdg/autostart /mnt/target/etc/lightdm
@@ -204,13 +233,52 @@ jobs:
           set -euxo pipefail
           sudo grub-install --target=i386-pc --boot-directory=/mnt/target/boot \
             --modules="part_msdos ext2" "$LOOP"
-          sudo mkdir -p /mnt/target/boot/grub
+          sudo mkdir -p /mnt/target/boot/grub/fonts
+          sudo mkdir -p /mnt/target/boot/grub/theme
+          sudo cp assets/grub.png /mnt/target/boot/grub/grub.png
+          sudo cp assets/grub.png /mnt/target/boot/grub/theme/grub.png
+          sudo tee /mnt/target/boot/grub/theme/theme.txt >/dev/null <<'THEME'
+          desktop-image: "grub.png"
+          desktop-color: "#000000"
+          title-text: ""
+          terminal-font: "Unifont Regular 16"
+          + boot_menu {
+            left = 20%
+            top = 66%
+            width = 60%
+            height = 26%
+            item_font = "Unifont Regular 16"
+            selected_item_font = "Unifont Regular 16"
+            item_color = "#ffffff"
+            selected_item_color = "#ffd700"
+            item_height = 28
+            item_padding = 6
+            item_spacing = 8
+          }
+          THEME
+          if [ -f /usr/share/grub/unicode.pf2 ]; then sudo cp /usr/share/grub/unicode.pf2 /mnt/target/boot/grub/fonts/unicode.pf2; fi
           sudo tee /mnt/target/boot/grub/grub.cfg >/dev/null <<EOF
-          set timeout=3
+          set timeout=5
           set default=0
+          if loadfont \${prefix}/fonts/unicode.pf2; then
+            set gfxmode=1024x768,auto
+            insmod all_video
+            insmod gfxterm
+            insmod png
+            terminal_output gfxterm
+            if [ -f \${prefix}/theme/theme.txt ]; then
+              set theme=\${prefix}/theme/theme.txt
+            else
+              background_image \${prefix}/grub.png
+            fi
+            set color_normal=white/black
+            set color_highlight=black/yellow
+            set menu_color_normal=white/black
+            set menu_color_highlight=black/yellow
+          fi
           menuentry "1155 do ET OS" {
               search --no-floppy --fs-uuid --set=root $ROOT_UUID
-              linux /vmlinuz root=UUID=$ROOT_UUID ro quiet loglevel=3
+              linux /vmlinuz root=UUID=$ROOT_UUID ro quiet splash loglevel=3
               initrd /initrd.img
           }
           menuentry "1155 do ET OS (video seguro / nomodeset)" {
@@ -220,10 +288,102 @@ jobs:
           }
           EOF
 
+      - name: Gerar ISO live (1155-do-et-os-i386.iso)
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          # copia do sistema ja pronto (sem o GRUB do pendrive)
+          sudo mkdir -p /tmp/live
+          sudo rsync -aHAXx --exclude=/boot/grub --exclude='/tmp/*' --exclude='/run/*' /mnt/target/ /tmp/live/
+          sudo mkdir -p /tmp/live/{proc,sys,dev,run,tmp}
+          sudo chmod 1777 /tmp/live/tmp
+
+          sudo tee /tmp/live/tmp/live-setup.sh >/dev/null <<'LIVE'
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+          printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
+          chmod +x /usr/sbin/policy-rc.d
+          printf 'tmpfs /tmp tmpfs defaults,noatime,mode=1777 0 0\n' > /etc/fstab
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+            live-boot live-config live-config-systemd
+          update-initramfs -u -k all
+          apt-get clean
+          rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d /tmp/live-setup.sh
+          : > /etc/machine-id
+          LIVE
+          for d in dev dev/pts proc sys; do sudo mount --bind "/$d" "/tmp/live/$d"; done
+          sudo chroot /tmp/live /bin/bash /tmp/live-setup.sh
+          for d in dev/pts dev proc sys; do sudo umount "/tmp/live/$d"; done
+
+          # estrutura da ISO: kernel, initrd, sistema comprimido e GRUB
+          sudo mkdir -p iso/live iso/boot/grub/fonts
+          sudo cp -L /tmp/live/vmlinuz iso/live/vmlinuz
+          sudo cp -L /tmp/live/initrd.img iso/live/initrd.img
+          sudo mksquashfs /tmp/live iso/live/filesystem.squashfs -noappend -comp xz -Xbcj x86 -b 1M -wildcards -e 'boot/*'
+          sudo mkdir -p iso/boot/grub/theme
+          sudo cp assets/grub.png iso/boot/grub/grub.png
+          sudo cp assets/grub.png iso/boot/grub/theme/grub.png
+          sudo tee iso/boot/grub/theme/theme.txt >/dev/null <<'THEME'
+          desktop-image: "grub.png"
+          desktop-color: "#000000"
+          title-text: ""
+          terminal-font: "Unifont Regular 16"
+          + boot_menu {
+            left = 20%
+            top = 66%
+            width = 60%
+            height = 26%
+            item_font = "Unifont Regular 16"
+            selected_item_font = "Unifont Regular 16"
+            item_color = "#ffffff"
+            selected_item_color = "#ffd700"
+            item_height = 28
+            item_padding = 6
+            item_spacing = 8
+          }
+          THEME
+          if [ -f /usr/share/grub/unicode.pf2 ]; then sudo cp /usr/share/grub/unicode.pf2 iso/boot/grub/fonts/unicode.pf2; fi
+          sudo tee iso/boot/grub/grub.cfg >/dev/null <<'ISOCFG'
+          set timeout=10
+          set default=0
+          if loadfont ${prefix}/fonts/unicode.pf2; then
+            set gfxmode=1024x768,auto
+            insmod all_video
+            insmod gfxterm
+            insmod png
+            terminal_output gfxterm
+            if [ -f ${prefix}/theme/theme.txt ]; then
+              set theme=${prefix}/theme/theme.txt
+            else
+              background_image ${prefix}/grub.png
+            fi
+            set color_normal=white/black
+            set color_highlight=black/yellow
+            set menu_color_normal=white/black
+            set menu_color_highlight=black/yellow
+          fi
+          menuentry "1155 do ET OS (live)" {
+              linux /live/vmlinuz boot=live components quiet splash locales=pt_BR.UTF-8 keyboard-layouts=br timezone=America/Sao_Paulo hostname=1155-do-et-os
+              initrd /live/initrd.img
+          }
+          menuentry "1155 do ET OS (live, video seguro / nomodeset)" {
+              linux /live/vmlinuz boot=live components nomodeset locales=pt_BR.UTF-8 keyboard-layouts=br timezone=America/Sao_Paulo hostname=1155-do-et-os
+              initrd /live/initrd.img
+          }
+          ISOCFG
+          sudo grub-mkrescue -o 1155-do-et-os-i386.iso iso -- -volid 1155_DO_ET_OS
+          sudo chown "$(id -u):$(id -g)" 1155-do-et-os-i386.iso
+          sha256sum 1155-do-et-os-i386.iso > 1155-do-et-os-i386.iso.sha256
+          sudo rm -rf /tmp/live iso
+          ls -lh 1155-do-et-os-i386.iso
+
       - name: Finalizar e compactar
         run: |
           set -euxo pipefail
           sync
+          sudo umount -R /tmp/live 2>/dev/null || true
           sudo umount -R /mnt/target
           sudo losetup -d "$LOOP"
           xz -T0 -6 1155-do-et-os-i386.img
@@ -238,6 +398,10 @@ jobs:
           set -euxo pipefail
           TAG="v0.${RUN_NUMBER}"
           if [ "${RUN_ATTEMPT}" -gt 1 ]; then TAG="${TAG}-r${RUN_ATTEMPT}"; fi
+          FILES="1155-do-et-os-i386.img.xz 1155-do-et-os-i386.img.xz.sha256"
+          if [ -f 1155-do-et-os-i386.iso ]; then
+            FILES="$FILES 1155-do-et-os-i386.iso 1155-do-et-os-i386.iso.sha256"
+          fi
           cat > notes.md <<'EOF'
           ## 1155 do ET OS (i386)
 
@@ -245,22 +409,20 @@ jobs:
           Criado pelo Claude (Anthropic).
 
           - Debian 12 de 32 bits, XFCE, boot BIOS/MBR
-          - Pensado para PCs com 1 GB de RAM e pendrive de 4 GB
+          - Roda em PCs com 1 GB de RAM e em pendrives de **4 GB ou mais**
+          - GRUB e tela de boot personalizados
           - **Versao de teste (pre-release)**
 
-          ### Como usar
-          1. Baixe o arquivo `.img.xz` abaixo.
-          2. Grave no pendrive com o balenaEtcher (le o `.xz` direto) ou descompacte e use Rufus em modo MBR/BIOS.
-          3. Atencao: a gravacao **apaga todo o pendrive**.
-          4. Inicie o PC pelo pendrive.
+          ### Qual arquivo baixar
+          - `1155-do-et-os-i386.img.xz`: sistema **instalado no pendrive** (4 GB ou mais). Grave com o balenaEtcher.
+          - `1155-do-et-os-i386.iso`: versao **live** para testar sem instalar nada (quando aparecer nesta release). Use com Ventoy ou grave no pendrive.
 
-          Usuario `user` / senha `user` (root / `root`). Troque as senhas depois.
-
-          O arquivo `.sha256` serve para conferir se o download veio inteiro.
+          ### Atencao
+          - A gravacao da imagem **apaga todo o pendrive**.
+          - Usuario `user` / senha `user` (root / `root`). Troque as senhas depois.
+          - Os arquivos `.sha256` servem para conferir se o download veio inteiro.
           EOF
-          gh release create "$TAG" \
-            1155-do-et-os-i386.img.xz \
-            1155-do-et-os-i386.img.xz.sha256 \
+          gh release create "$TAG" $FILES \
             --repo "$GITHUB_REPOSITORY" \
             --title "1155 do ET OS (i386) ${TAG}" \
             --notes-file notes.md \
@@ -278,4 +440,6 @@ jobs:
           path: |
             1155-do-et-os-i386.img.xz
             1155-do-et-os-i386.img.xz.sha256
+            1155-do-et-os-i386.iso
+            1155-do-et-os-i386.iso.sha256
           compression-level: 0
