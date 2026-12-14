@@ -158,6 +158,28 @@ jobs:
           NF
           sudo chmod +x /mnt/target/usr/local/bin/neofetch
 
+          # Arquivos do GRUB guardados no sistema (usados pelo instalador de HD/SSD)
+          sudo cp assets/grub.png /mnt/target/usr/share/1155-do-et-os/grub.png
+          sudo tee /mnt/target/usr/share/1155-do-et-os/grub-theme.txt >/dev/null <<'THEME2'
+          desktop-image: "grub.png"
+          desktop-color: "#000000"
+          title-text: ""
+          terminal-font: "Unifont Regular 16"
+          + boot_menu {
+            left = 20%
+            top = 66%
+            width = 60%
+            height = 26%
+            item_font = "Unifont Regular 16"
+            selected_item_font = "Unifont Regular 16"
+            item_color = "#ffffff"
+            selected_item_color = "#ffd700"
+            item_height = 28
+            item_padding = 6
+            item_spacing = 8
+          }
+          THEME2
+
           # Tela de boot (Plymouth): tema 1155 com a arte do canal
           sudo mkdir -p /mnt/target/usr/share/plymouth/themes/1155
           sudo cp assets/boot.png /mnt/target/usr/share/plymouth/themes/1155/boot.png
@@ -298,16 +320,209 @@ jobs:
           sudo mkdir -p /tmp/live/{proc,sys,dev,run,tmp}
           sudo chmod 1777 /tmp/live/tmp
 
+          sudo mkdir -p /tmp/live/usr/local/bin /tmp/live/usr/share/applications /tmp/live/home/user/Desktop
+          # Instalador para HD/SSD (existe so na versao live)
+          sudo tee /tmp/live/usr/local/bin/1155-instalar >/dev/null <<'INST'
+          #!/bin/bash
+          # Instalador do 1155 do ET OS (modo texto, usa whiptail).
+          # Instala o sistema em um disco INTEIRO (HD ou SSD) e APAGA todo o conteudo dele.
+          set -uo pipefail
+
+          TITLE="Instalador do 1155 do ET OS"
+          TARGET=/mnt/1155-target
+
+          if [ "$(id -u)" -ne 0 ]; then exec sudo "$0" "$@"; fi
+
+          msg() { whiptail --title "$TITLE" --msgbox "$1" 12 72; }
+
+          if ! grep -q 'boot=live' /proc/cmdline; then
+            echo "Este instalador so funciona na versao live (ISO)."
+            exit 1
+          fi
+          command -v whiptail >/dev/null 2>&1 || { echo "whiptail nao encontrado."; exit 1; }
+
+          cleanup() {
+            sync
+            rm -f "$TARGET/usr/sbin/policy-rc.d" 2>/dev/null
+            for d in dev/pts dev proc sys; do umount "$TARGET/$d" 2>/dev/null; done
+            umount "$TARGET" 2>/dev/null
+          }
+          fail() { cleanup; msg "A instalacao falhou: $1"; exit 1; }
+          step() { echo; echo "== $1 =="; }
+
+          # --- origem: sistema da ISO montado pelo live-boot ---
+          SRC=$(findmnt -rn -t squashfs -o TARGET 2>/dev/null | grep -m1 'rootfs' || true)
+          [ -n "$SRC" ] || SRC=/run/live/rootfs/filesystem.squashfs
+          [ -d "$SRC/usr" ] || { msg "Nao achei o sistema de origem ($SRC)."; exit 1; }
+
+          # --- discos disponiveis (sem o pendrive/ISO de onde o sistema iniciou) ---
+          MED_SRC=$(findmnt -rn -o SOURCE /run/live/medium 2>/dev/null || true)
+          MED_DISK=""
+          if [ -n "$MED_SRC" ]; then MED_DISK=$(lsblk -no pkname "$MED_SRC" 2>/dev/null | head -n1); fi
+
+          ITEMS=()
+          while read -r NAME SIZE MODEL; do
+            case "$NAME" in zram*|ram*|loop*) continue ;; esac
+            [ "$NAME" = "$MED_DISK" ] && continue
+            ITEMS+=("/dev/$NAME" "$SIZE ${MODEL:-disco}")
+          done < <(lsblk -dn -o NAME,SIZE,MODEL -e 1,2,7,11)
+
+          if [ "${#ITEMS[@]}" -eq 0 ]; then
+            msg "Nenhum disco disponivel para instalar."
+            exit 1
+          fi
+
+          DISK=$(whiptail --title "$TITLE" --menu "Escolha o disco onde instalar.\nTODO o conteudo dele sera APAGADO." 18 74 8 "${ITEMS[@]}" 3>&1 1>&2 2>&3) || exit 1
+
+          SZ=$(lsblk -bdn -o SIZE "$DISK" 2>/dev/null | head -n1)
+          [ -n "$SZ" ] || { msg "Nao consegui ler o tamanho de $DISK."; exit 1; }
+          if [ "$SZ" -lt 4294967296 ]; then msg "O disco precisa ter pelo menos 4 GB."; exit 1; fi
+          if [ "$SZ" -gt 2199023255040 ]; then msg "Discos maiores que 2 TB ainda nao sao suportados (boot BIOS/MBR)."; exit 1; fi
+
+          whiptail --title "$TITLE" --defaultno --yesno "ATENCAO!\n\nTudo o que existe em $DISK sera APAGADO.\nIsso inclui outros sistemas (Windows, Linux) e todos os arquivos.\n\nContinuar?" 14 70 || exit 1
+          CONF=$(whiptail --title "$TITLE" --inputbox "Para confirmar, digite APAGAR (em maiusculas):" 10 64 3>&1 1>&2 2>&3) || exit 1
+          [ "$CONF" = "APAGAR" ] || { msg "Cancelado. Nada foi alterado."; exit 1; }
+
+          HOST=$(whiptail --title "$TITLE" --inputbox "Nome do computador (hostname):" 10 60 1155-do-et-os 3>&1 1>&2 2>&3) || exit 1
+          echo "$HOST" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9-]{0,62}$' || { msg "Nome invalido. Use letras, numeros e hifen."; exit 1; }
+
+          while true; do
+            P1=$(whiptail --title "$TITLE" --passwordbox "Escolha a senha do usuario 'user' (ela tambem sera a senha do root):" 10 68 3>&1 1>&2 2>&3) || exit 1
+            P2=$(whiptail --title "$TITLE" --passwordbox "Repita a senha:" 10 68 3>&1 1>&2 2>&3) || exit 1
+            if [ -n "$P1" ] && [ "$P1" = "$P2" ]; then break; fi
+            msg "As senhas estao vazias ou nao conferem. Tente de novo."
+          done
+
+          whiptail --title "$TITLE" --yesno "Tudo pronto.\n\nDisco: $DISK\nNome do computador: $HOST\n\nIniciar a instalacao agora?" 12 64 || exit 1
+
+          clear
+
+          # --- 1) disco ---
+          step "1/6 Preparando o disco $DISK"
+          awk -v d="$DISK" 'index($1,d)==1 {print $1}' /proc/swaps | while read -r S; do swapoff "$S"; done
+          for M in $(lsblk -ln -o MOUNTPOINT "$DISK" 2>/dev/null | grep '^/'); do umount -R "$M" 2>/dev/null; done
+          case "$DISK" in *[0-9]) PART="${DISK}p1" ;; *) PART="${DISK}1" ;; esac
+          wipefs -a "$DISK" >/dev/null 2>&1
+          parted -s "$DISK" mklabel msdos mkpart primary ext4 1MiB 100% set 1 boot on || fail "particionamento"
+          partprobe "$DISK" 2>/dev/null; udevadm settle; sleep 2
+          [ -b "$PART" ] || fail "a particao $PART nao apareceu"
+          mkfs.ext4 -F -L 1155-do-et-os "$PART" || fail "formatacao"
+
+          # --- 2) copia ---
+          step "2/6 Copiando o sistema (pode levar varios minutos)"
+          mkdir -p "$TARGET"
+          mount "$PART" "$TARGET" || fail "montagem de $PART"
+          rsync -aHAXx --info=progress2 "$SRC"/ "$TARGET"/ || fail "copia dos arquivos"
+          mkdir -p "$TARGET"/{proc,sys,dev,run,tmp}
+          chmod 1777 "$TARGET/tmp"
+
+          # --- 3) configuracao ---
+          step "3/6 Configurando o sistema"
+          UUID=$(blkid -s UUID -o value "$PART")
+          cat > "$TARGET/etc/fstab" <<EOF
+          UUID=$UUID / ext4 noatime,errors=remount-ro 0 1
+          tmpfs /tmp tmpfs defaults,noatime,mode=1777 0 0
+          EOF
+          echo "$HOST" > "$TARGET/etc/hostname"
+          printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$HOST" > "$TARGET/etc/hosts"
+          # remover o que so existe na versao live
+          rm -f "$TARGET/etc/sudoers.d/1155-live" \
+                "$TARGET/usr/local/bin/1155-instalar" \
+                "$TARGET/usr/share/applications/1155-instalar.desktop" \
+                "$TARGET/home/user/Desktop/instalar-1155-do-et-os.desktop"
+          rm -rf "$TARGET/etc/live"
+
+          for D in dev dev/pts proc sys; do mount --bind "/$D" "$TARGET/$D" || fail "bind de /$D"; done
+          printf '#!/bin/sh\nexit 101\n' > "$TARGET/usr/sbin/policy-rc.d"
+          chmod +x "$TARGET/usr/sbin/policy-rc.d"
+
+          printf 'user:%s\nroot:%s\n' "$P1" "$P1" | chroot "$TARGET" chpasswd || fail "definicao das senhas"
+
+          # --- 4) initramfs sem os componentes live ---
+          step "4/6 Preparando o boot (initramfs)"
+          chroot "$TARGET" /bin/bash -c '
+          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+          apt-get -y purge live-boot live-boot-initramfs-tools live-config live-config-systemd >/dev/null 2>&1 || true
+          rm -rf /etc/live
+          VER=$(ls /lib/modules | sort -V | tail -n1)
+          update-initramfs -c -k "$VER" || update-initramfs -u -k "$VER"
+          ' || fail "initramfs"
+          [ -e "$TARGET/initrd.img" ] || fail "initrd nao foi criado"
+
+          # --- 5) GRUB ---
+          step "5/6 Instalando o GRUB em $DISK"
+          chroot "$TARGET" grub-install --target=i386-pc --recheck --boot-directory=/boot --modules="part_msdos ext2" "$DISK" || fail "grub-install"
+          mkdir -p "$TARGET/boot/grub/theme" "$TARGET/boot/grub/fonts"
+          cp "$TARGET/usr/share/1155-do-et-os/grub.png" "$TARGET/boot/grub/grub.png"
+          cp "$TARGET/usr/share/1155-do-et-os/grub.png" "$TARGET/boot/grub/theme/grub.png"
+          cp "$TARGET/usr/share/1155-do-et-os/grub-theme.txt" "$TARGET/boot/grub/theme/theme.txt"
+          [ -f "$TARGET/usr/share/grub/unicode.pf2" ] && cp "$TARGET/usr/share/grub/unicode.pf2" "$TARGET/boot/grub/fonts/unicode.pf2"
+          cat > "$TARGET/boot/grub/grub.cfg" <<EOF
+          set timeout=5
+          set default=0
+          if loadfont \${prefix}/fonts/unicode.pf2; then
+            set gfxmode=1024x768,auto
+            insmod all_video
+            insmod gfxterm
+            insmod png
+            terminal_output gfxterm
+            if [ -f \${prefix}/theme/theme.txt ]; then
+              set theme=\${prefix}/theme/theme.txt
+            else
+              background_image \${prefix}/grub.png
+            fi
+          fi
+          menuentry "1155 do ET OS" {
+              search --no-floppy --fs-uuid --set=root $UUID
+              linux /vmlinuz root=UUID=$UUID ro quiet splash loglevel=3
+              initrd /initrd.img
+          }
+          menuentry "1155 do ET OS (video seguro / nomodeset)" {
+              search --no-floppy --fs-uuid --set=root $UUID
+              linux /vmlinuz root=UUID=$UUID ro nomodeset
+              initrd /initrd.img
+          }
+          EOF
+          # o menu usa /vmlinuz e /initrd.img, entao nao precisa do update-grub automatico
+          chmod -x "$TARGET/etc/kernel/postinst.d/zz-update-grub" "$TARGET/etc/kernel/postrm.d/zz-update-grub" 2>/dev/null || true
+
+          # --- 6) fim ---
+          step "6/6 Finalizando"
+          cleanup
+
+          if whiptail --title "$TITLE" --yesno "Instalacao concluida!\n\nRemova o pendrive/ISO e reinicie.\nUsuario: user (senha que voce escolheu).\n\nReiniciar agora?" 13 64; then
+            reboot
+          fi
+          INST
+          sudo chmod +x /tmp/live/usr/local/bin/1155-instalar
+          echo 'user ALL=(ALL) NOPASSWD:ALL' | sudo tee /tmp/live/etc/sudoers.d/1155-live >/dev/null
+          sudo chmod 440 /tmp/live/etc/sudoers.d/1155-live
+          sudo tee /tmp/live/usr/share/applications/1155-instalar.desktop >/dev/null <<'DSK'
+          [Desktop Entry]
+          Type=Application
+          Name=Instalar 1155 do ET OS
+          Comment=Instala o sistema no HD ou SSD
+          Exec=xfce4-terminal -e "sudo /usr/local/bin/1155-instalar"
+          Icon=system-software-install
+          Terminal=false
+          Categories=System;
+          DSK
+          sudo cp /tmp/live/usr/share/applications/1155-instalar.desktop /tmp/live/home/user/Desktop/instalar-1155-do-et-os.desktop
+          sudo chmod +x /tmp/live/home/user/Desktop/instalar-1155-do-et-os.desktop
+          sudo chown -R 1000:1000 /tmp/live/home/user/Desktop
+
           sudo tee /tmp/live/tmp/live-setup.sh >/dev/null <<'LIVE'
           set -eux
           export DEBIAN_FRONTEND=noninteractive LC_ALL=C
           printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
           chmod +x /usr/sbin/policy-rc.d
           printf 'tmpfs /tmp tmpfs defaults,noatime,mode=1777 0 0\n' > /etc/fstab
+          mkdir -p /boot/grub
           apt-get update
           apt-get install -y --no-install-recommends \
             -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
-            live-boot live-config live-config-systemd
+            live-boot live-config live-config-systemd \
+            whiptail rsync grub-pc-bin grub-common grub2-common
           update-initramfs -u -k all
           apt-get clean
           rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d /tmp/live-setup.sh
@@ -321,7 +536,7 @@ jobs:
           sudo mkdir -p iso/live iso/boot/grub/fonts
           sudo cp -L /tmp/live/vmlinuz iso/live/vmlinuz
           sudo cp -L /tmp/live/initrd.img iso/live/initrd.img
-          sudo mksquashfs /tmp/live iso/live/filesystem.squashfs -noappend -comp xz -Xbcj x86 -b 1M -wildcards -e 'boot/*'
+          sudo mksquashfs /tmp/live iso/live/filesystem.squashfs -noappend -comp xz -Xbcj x86 -b 1M -wildcards -e 'boot/initrd.img-*'
           sudo mkdir -p iso/boot/grub/theme
           sudo cp assets/grub.png iso/boot/grub/grub.png
           sudo cp assets/grub.png iso/boot/grub/theme/grub.png
@@ -415,7 +630,7 @@ jobs:
 
           ### Qual arquivo baixar
           - `1155-do-et-os-i386.img.xz`: sistema **instalado no pendrive** (4 GB ou mais). Grave com o balenaEtcher.
-          - `1155-do-et-os-i386.iso`: versao **live** para testar sem instalar nada (quando aparecer nesta release). Use com Ventoy ou grave no pendrive.
+          - `1155-do-et-os-i386.iso`: versao **live** para testar sem instalar nada (quando aparecer nesta release). Use com Ventoy ou grave no pendrive. Tem um icone **"Instalar 1155 do ET OS"** na area de trabalho para instalar no HD ou SSD.
 
           ### Atencao
           - A gravacao da imagem **apaga todo o pendrive**.
